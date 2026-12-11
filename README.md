@@ -1,6 +1,6 @@
-# jusnity-security-incident-885660d36521
+# jusnity-security-incident-885660d36521（`solution` ブランチ：多層修正解答）
 
-株式会社グッドスマイルカンパニーの公式発表「[不正アクセスによるお客様情報流出の可能性について（第4報）](https://support.goodsmile.com/hc/ja/articles/63718007508761)」（2026年10月30日。第3報の一部修正）などで公表された、ECサイト「グッドスマイルカンパニー公式ショップ」への不正アクセスの構造（システムの一部の脆弱性による管理者権限の不正取得、決済ページへの不正なプログラムの設置、カード情報データベースへの不正アクセス、操作の記録を保持していなかったこと）を、ローカル環境（`127.0.0.1`）だけで再現・修正演習できる非公式の学習用リポジトリです。
+株式会社グッドスマイルカンパニーの公式発表「[不正アクセスによるお客様情報流出の可能性について（第4報）](https://support.goodsmile.com/hc/ja/articles/63718007508761)」（2026年10月30日。第3報の一部修正）などで公表された、ECサイト「グッドスマイルカンパニー公式ショップ」への不正アクセスの構造（システムの一部の脆弱性による管理者権限の不正取得、決済ページへの不正なプログラムの設置、カード情報データベースへの不正アクセス、操作の記録を保持していなかったこと）を、ローカル環境（`127.0.0.1`）だけで再現・修正演習できる非公式の学習用リポジトリの、多層修正済み解答ブランチです。
 
 解説記事：[https://jusnity.shian.space/blog/security-incident-885660d36521/](https://jusnity.shian.space/blog/security-incident-885660d36521/)
 
@@ -9,32 +9,44 @@
 > - 本教材は株式会社志庵（Jusnity）が作成した**非公式の架空データ教材**であり、株式会社グッドスマイルカンパニー、KDDIアイレット株式会社、その他の関係者と提携・認定・公式の関係にはありません。
 > - 公式発表は、悪用された脆弱性の製品名・版・CVE・種類、管理者権限を取得した手順、決済ページに不正なプログラムを置いた手順とその中身を公表していません。本リポジトリはそれらを推測・再現しておらず、**公表された構造だけを教材用に創作した小さなアプリ（架空の通販サイト「Lab Demo Shop」）で置き換えたもの**です。実際のシステムの再現ではありません。
 > - 第三者が管理するシステムへ検証スクリプトや特殊なリクエストを実行しないでください。実在する個人情報・カード情報・認証情報を投入しないでください（決済画面のフォームにも実在のカード番号を入力しないでください）。
-> - 教材用のデモ資格情報（固定の管理者パスワード・固定DBパスワード）を含む意図的な脆弱環境です。インターネットへ公開したり、本番・社内システムへ流用したりしないでください。
-> - **隔離条件**：共有ネットワークに接続された端末で `main` ブランチを実行する場合は **Docker Engine 28.0.0 以降**を必須とします（Engine 28.0.0 未満では `127.0.0.1` に限定した公開ポートへ同じ L2 セグメントの他端末から届く場合があるため、旧版では隔離された演習環境でのみ実行してください）。また起動中は不審な外部サイトをブラウザで閲覧せず、演習を終えたら必ず `docker compose down -v` でコンテナとボリュームを削除してください。
+> - 本ブランチは「管理者認証・決済ページ保全・権限分離・操作記録」の4層に絞った学習用の実装です。デモ用の固定の管理者パスワードと固定DBパスワードを含むため、本番システムへそのまま流用しないでください（実運用では多要素認証、ログイン試行の制限とロック、セッションの失効管理、CSRF対策、TLS終端、WAF、監視、記録の外部転送、決済代行のリンク型・トークン型の採用などが別途必要です）。
+> - **Docker Engine 28.0.0 以降**での実行を推奨します。起動中は不審な外部サイトをブラウザで閲覧せず、演習を終えたら必ず `docker compose down -v` で停止・削除してください。
 
 ## ブランチ構成（演習用）
 
 | ブランチ | 中身 | 用途 |
 |---|---|---|
-| `main`（現在） | **脆弱性のある構成のみ** ＋ `scripts/reproduce.sh` | 問題の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
-| `solution` | **多層修正済みの構成** ＋ `scripts/verify_fixed.sh` | 修正後の答え合わせ用（`git checkout solution` で確認） |
+| `main` | **脆弱性のある構成のみ** ＋ `scripts/reproduce.sh` | 問題の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
+| `solution`（現在） | **多層修正済みの構成** ＋ `scripts/verify_fixed.sh` | 修正後の答え合わせ用（`git checkout solution` で確認） |
 
-## 構成図（`main` ブランチ）
+## 構成図（`solution` ブランチ）
 
 ```text
 [ブラウザ / curl]
    │
-   └──▶ [gateway: Nginx  127.0.0.1:24180] ──▶ [api: FastAPI :8000] ──▶ [db: PostgreSQL]
-          │  外から届いた X-Staff-Role ヘッダーを          │  接続ロール lab_app は SUPERUSER
-          │  そのまま api へ渡す                           │
-          │                                                ├─ 店頭 /  と 決済画面 /checkout
-          │                                                │    管理画面で設定した HTML（footer_html）を
-          │                                                │    決済画面にもそのまま出力。CSP なし
-          │                                                ├─ 管理 API /admin/api/*
-          │                                                │    X-Staff-Role: admin を名乗るだけで
-          │                                                │    顧客一覧・設定変更・カード表が使える
-          │                                                └─ admin_audit_logs には何も記録しない
+   └──▶ [gateway: Nginx  127.0.0.1:24180] ──(frontend)──▶ [api: FastAPI :8000, uid 10001] ──(backend, internal)──▶ [db: PostgreSQL]
+                                                            │                                     接続ロール lab_app は
+                                                            │                                     NOSUPERUSER・最小権限
+          層1 管理 API はサーバー側セッション（Bearer）だけで管理者を判定。X-Staff-Role は無視。/docs 等は 404
+          層2 /checkout は固定テンプレート＋/static/checkout.js。管理画面の設定値は出さない。
+              CSP: default-src/script-src/connect-src/form-action 'self'、frame-ancestors 'none'
+          層3 lab_app は card_vault に権限なし（/admin/api/cards は 403）。顧客・注文の削除、
+              監査ログの読み取り・書き換え・削除、管理者の追加、DDL、COPY PROGRAM は 42501
+          層4 ログイン成功・失敗、閲覧、設定変更、拒否を admin_audit_logs に追記（個人情報・パスワード・トークンなし）
 ```
+
+## 各層の修正内容
+
+| 層 | `main` の状態 | `solution` での修正（`app/main.py`・`db/init.sql`・`app/Dockerfile`・`docker-compose.yml`） |
+|---|---|---|
+| 1. 管理者認証層 | `X-Staff-Role: admin` を付けるだけで管理 API を使える | `current_staff()` はヘッダーを見ず、`staff_sessions` のトークン（期限30分）と `role = 'admin'` だけで判定。未認証・偽のヘッダー・無効なトークンは `401 {"detail":"authentication_required"}`。API 仕様（`/docs`・`/redoc`・`/openapi.json`）は公開しない |
+| 2. 決済ページ保全層 | 管理画面の `footer_html` が `/checkout` にそのまま出る。CSP なし。インラインスクリプト | `/checkout` は固定テンプレートで、設定値を出さない。補助スクリプトは `/static/checkout.js` に分け、CSP で読み込み先・通信先・フォーム送信先を `'self'` に限る。店頭 `/` では設定値をエスケープして文字として表示 |
+| 3. 権限分離層 | DB 接続ロール `lab_app` が `SUPERUSER`。管理 API からカード表を読める | `lab_app` を `NOSUPERUSER` にし、必要な表・列・操作だけを `GRANT`。`card_vault` には権限なし、`/admin/api/cards` は `403`。DB はホストに公開せず内部ネットワークだけに置き、api は root 以外（uid 10001）で動かす |
+| 4. 操作記録層 | `admin_audit_logs` に何も書かない | 管理 API の許可・拒否を `actor_staff_id`・`action`・`target`・`decision`・`result_count`・`client_addr` で追記。`lab_app` は追記だけができ、読み取り・書き換え・削除はできない |
+
+最小権限で残している権限：`pg_catalog` などシステムカタログの読み取り、`pgcrypto` の関数の実行（PUBLIC の既定）、`site_settings` の読み書き、`staff_sessions` の読み取りと追加。期限切れセッションの定期削除、記録の外部転送や保存期間の管理は実装していません（教材の範囲外）。
+
+ネットワークについて確かめている範囲：`verify_fixed.sh` は api と db にホスト公開ポートが無いこと、gateway が `127.0.0.1:${LAB_PORT}` だけに公開されていることを `docker inspect` で確かめます。api は frontend（通常のネットワーク）にもつながっているため、api からの外向き通信は止めていません。
 
 ## 公式発表の事実と教材用に創作した実装の境界
 
@@ -56,35 +68,24 @@
 - **ポート変更**：環境変数 `LAB_PORT`（既定 `24180`）で変更できます。Compose とスクリプトの両方に同じ値をシェルの環境変数で渡してください。
 - スクリプトは ready 応答の識別子 `jusnity-lab-d177-shop` を確かめ、同じポートに別のサービスがいる場合は止まります（待つのは最大約40秒）。
 
-## 演習の手順
+## 答え合わせの手順
 
-### 1. 脆弱性のある構成を起動して再現する
-
-```bash
-docker compose up -d --build
-./scripts/reproduce.sh
-```
-
-最後に `ALL VULNERABILITY REPRODUCTION CHECKS PASSED` と出れば、4つの問題が再現しています。1件でも期待どおりでなければ終了コード 1 で止まります。
-
-### 2. 4つの層を修正する
-
-1. **管理者認証層**：管理 API（`/admin/api/*`）は `X-Staff-Role` などのクライアントが付けられるヘッダーを信用せず、`POST /admin/api/login` で発行したサーバー側のセッション（`Authorization: Bearer <token>`）で管理者だと確かめたときだけ許可する。未認証・偽のヘッダー・無効なトークンは `401`。本番で要らない API 仕様の公開（`/docs`、`/openapi.json`）も止める。
-2. **決済ページ保全層**：決済画面 `/checkout` に管理画面から書き換えられる HTML を出力しない。決済画面に `Content-Security-Policy`（`script-src` と `connect-src` と `form-action` を `'self'` に限り、`'unsafe-inline'` を使わない）を付け、画面の補助スクリプトは同じオリジンの外部ファイルにする。店頭など決済画面以外で設定値を表示するときはエスケープする。
-3. **権限分離層**：アプリの DB 接続ロールを `SUPERUSER` でなくし、必要な表・操作だけに権限を絞る。管理画面からはカード情報の表 `card_vault` を読めないようにし（`/admin/api/cards` は `403`）、顧客・注文の削除、監査ログの書き換え・削除も DB 側で拒否する。
-4. **操作記録層**：管理 API のログイン成功・失敗、顧客一覧の閲覧、設定変更、未認証・権限外の拒否を、`admin_audit_logs` に記録する（誰が・何を・どの対象に・許可か拒否か・件数）。顧客の氏名・連絡先、パスワード、セッションのトークンは記録に入れない。
-
-### 3. 停止・ブランチ切り替え・答え合わせ
-
-`main` と `solution` は Compose のプロジェクト名（`jusnity-lab-d177-main` / `jusnity-lab-d177-solution`）を分けていますが、ホスト側のポートは同じです。**ブランチを切り替える前に、必ず今のブランチ側で `docker compose down -v` を実行してください。**
+`main` 側でコンテナを動かしている場合は、先に `main` 側で `docker compose down -v` を実行してください（ホスト側のポートが同じため）。
 
 ```bash
-docker compose down -v
-git checkout solution
 docker compose up -d --build
 ./scripts/verify_fixed.sh
 docker compose down -v
 ```
+
+`verify_fixed.sh` は層ごとに別々に確かめ、最後に `ALL FIXED VERIFICATION CHECKS PASSED` と出ます。どれか1層の修正を戻すと、その層の検査で終了コード 1 になります。
+
+1. **管理者認証層**：偽のヘッダー3通り（ゲートウェイ経由）と api への直接送信、トークンなし、無効なトークン、誤ったパスワードがすべて `401` で、正しいログインでは顧客3件を取得できる。`/docs`・`/redoc`・`/openapi.json` は `404`。
+2. **決済ページ保全層**：管理者が `<script>` と `<img onerror>` を設定しても `/checkout` に出ず、`/checkout` にインラインスクリプトが無く、CSP の `default-src`・`script-src`・`connect-src`・`form-action` が `'self'` だけ。店頭ではエスケープされた文字として表示される。
+3. **権限分離層**：ホスト公開ポートは gateway の `127.0.0.1` だけ、api の PID 1 は root 以外、`lab_app` は非スーパーユーザーで顧客を読めるが、カード表・監査ログの読み書き・管理者の追加・DDL・`COPY PROGRAM` など14操作が SQLSTATE `42501`。`/admin/api/cards` は `403`。
+4. **操作記録層**：検査中に送った管理 API の13リクエストが、順番・判定・件数まで1対1で記録され、氏名・メール・電話・住所・カード下4桁・パスワード・トークンが含まれない。
+
+`main` の `scripts/reproduce.sh` をこのブランチに当てると、最初の検査（偽のヘッダーで顧客一覧を取得）で失敗します。
 
 ## 関連リンク（Jusnity）
 

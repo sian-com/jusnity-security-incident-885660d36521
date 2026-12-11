@@ -1,10 +1,10 @@
--- 架空の通販サイト「Lab Demo Shop」の初期データ（教材用・脆弱性のある main ブランチ）
+-- 架空の通販サイト「Lab Demo Shop」の初期データ（教材用・多層修正済みの solution ブランチ）
 -- データはすべて架空です。
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 脆弱性（教材）：アプリ（店頭と管理システムの両方）が使う接続ロールがスーパーユーザー
-CREATE ROLE lab_app LOGIN SUPERUSER PASSWORD 'lab_app_demo_pass';
+-- 層3：アプリの接続ロールはスーパーユーザーにせず、権限は末尾の GRANT で必要な分だけ与える
+CREATE ROLE lab_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'lab_app_demo_pass';
 
 CREATE TABLE products (
     product_code TEXT PRIMARY KEY,
@@ -55,7 +55,7 @@ CREATE TABLE staff_sessions (
     expires_at    TIMESTAMPTZ NOT NULL
 );
 
--- 管理操作の記録用テーブル。main では何も書き込まれない
+-- 層4：管理操作の記録。アプリは追記（INSERT）だけができ、読み取り・書き換え・削除はできない
 CREATE TABLE admin_audit_logs (
     log_id         BIGSERIAL PRIMARY KEY,
     occurred_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -93,3 +93,26 @@ INSERT INTO site_settings (setting_key, setting_value) VALUES
 
 INSERT INTO staff_users (staff_id, login_id, display_name, role, password_hash) VALUES
     (1, 'demo_admin', 'デモ管理者', 'admin', crypt('demo_admin_pass_change_me', gen_salt('bf', 8)));
+
+-- ---------------------------------------------------------------------------
+-- 層3：最小権限（lab_app）
+--   ・PUBLIC からスキーマ・DB の既定権限を外し、lab_app に必要な表・操作だけを与える
+--   ・card_vault（カード情報）には一切の権限を与えない（決済側の別ロールが扱う想定。教材では未実装）
+--   ・顧客・注文・商品は読み取りだけ。削除・更新はできない
+--   ・admin_audit_logs は追記だけ（読み取り・更新・削除はできない）
+--   ・staff_users はログイン照合に使う列の読み取りだけ（追加・更新はできない）
+-- 残る権限：pg_catalog などシステムカタログの読み取り、pgcrypto の関数の実行（PUBLIC 既定）は残る
+-- ---------------------------------------------------------------------------
+REVOKE ALL ON DATABASE lab_shop FROM PUBLIC;
+GRANT CONNECT ON DATABASE lab_shop TO lab_app;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO lab_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+
+GRANT SELECT ON products, customers, orders TO lab_app;
+GRANT SELECT, INSERT, UPDATE ON site_settings TO lab_app;
+GRANT SELECT (staff_id, login_id, role, password_hash) ON staff_users TO lab_app;
+GRANT SELECT, INSERT ON staff_sessions TO lab_app;
+GRANT INSERT ON admin_audit_logs TO lab_app;
+GRANT USAGE ON SEQUENCE admin_audit_logs_log_id_seq TO lab_app;
