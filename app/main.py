@@ -12,6 +12,7 @@
 import html
 import os
 import secrets
+import socket
 
 import psycopg
 from fastapi import FastAPI, Request
@@ -148,9 +149,21 @@ def bearer_token(request: Request) -> str:
     return h[7:].strip() if h.lower().startswith("bearer ") else ""
 
 
+def _gateway_addrs() -> set[str]:
+    try:
+        return {info[4][0] for info in socket.getaddrinfo("gateway", None)}
+    except OSError:
+        return set()
+
+
 def client_addr(request: Request) -> str:
-    # gateway（Nginx）が proxy_set_header で上書きする X-Real-IP を使う
-    return request.headers.get("x-real-ip", "")[:64]
+    peer = request.client.host if request.client else ""
+    # 信頼する gateway（Nginx）経由のときだけ X-Real-IP を採用し、直接通信では接続元 IP にフォールバックする
+    if peer and peer in _gateway_addrs():
+        forwarded = request.headers.get("x-real-ip", "").strip()
+        if forwarded:
+            return forwarded[:64]
+    return peer[:64]
 
 
 def audit(conn, request: Request, actor, action: str, target: str, decision: str, count: int = 0) -> None:
@@ -191,8 +204,12 @@ async def admin_login(request: Request):
     try:
         body = await request.json()
     except Exception:
+        with db() as conn:
+            audit(conn, request, None, "login", "staff_login", "denied_invalid_request")
         return json_error("invalid_request", 400)
     if not isinstance(body, dict):
+        with db() as conn:
+            audit(conn, request, None, "login", "staff_login", "denied_invalid_request")
         return json_error("invalid_request", 400)
     login_id = str(body.get("login_id", ""))[:128]
     password = str(body.get("password", ""))[:256]
@@ -244,8 +261,10 @@ async def admin_update_setting(setting_key: str, request: Request):
         try:
             body = await request.json()
         except Exception:
+            audit(conn, request, staff["staff_id"], "settings_update", target, "denied_invalid_request")
             return json_error("invalid_request", 400)
         if not isinstance(body, dict) or not isinstance(body.get("value"), str) or len(body["value"]) > 4000:
+            audit(conn, request, staff["staff_id"], "settings_update", target, "denied_invalid_request")
             return json_error("invalid_request", 400)
         conn.execute(
             "INSERT INTO site_settings (setting_key, setting_value, updated_at) VALUES (%s, %s, now()) "

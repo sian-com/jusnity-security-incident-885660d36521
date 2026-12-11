@@ -79,16 +79,20 @@ expect_json "$TMP_DIR/e.json" '{"detail": "authentication_required"}'
 put_body="$(python3 -c 'import json; print(json.dumps({"value": "<p>x</p>"}))')"
 code="$(status "$TMP_DIR/e.json" -X PUT -H "Authorization: Bearer invalid_token_xyz" -H "Content-Type: application/json" --data "$put_body" "${BASE_URL}/admin/api/settings/footer_html")"
 [[ "$code" == "401" ]] || fail "invalid token on settings update expected 401, got ${code}"
-# ゲートウェイを通らず api に直接送っても、偽のヘッダーは通らない（アプリ自身の判定を確かめる）
+# ゲートウェイを通らず api に直接送っても、偽のヘッダーは通らない（アプリ自身の判定と X-Real-IP 偽装耐性を確かめる）
 direct_code="$(docker compose exec -T api python3 -c '
 import urllib.request, urllib.error
-req = urllib.request.Request("http://127.0.0.1:8000/admin/api/customers", headers={"X-Staff-Role": "admin"})
+req = urllib.request.Request("http://127.0.0.1:8000/admin/api/customers", headers={"X-Staff-Role": "admin", "X-Real-IP": "203.0.113.99"})
 try:
     print(urllib.request.urlopen(req, timeout=5).status)
 except urllib.error.HTTPError as e:
     print(e.code)
 ')"
 [[ "$direct_code" == "401" ]] || fail "forged header sent directly to api expected 401, got '${direct_code}'"
+# 不正な JSON によるログイン要求（400 かつ監査ログに記録される）
+code="$(status "$TMP_DIR/e.json" -X POST -H "Content-Type: application/json" --data '{bad' "${BASE_URL}/admin/api/login")"
+[[ "$code" == "400" ]] || fail "malformed login JSON expected 400, got ${code}"
+expect_json "$TMP_DIR/e.json" '{"detail": "invalid_request"}'
 # 誤ったパスワード
 wrong_body="$(python3 -c 'import json,sys; print(json.dumps({"login_id": "demo_admin", "password": sys.argv[1]}))' "$WRONG_PASS")"
 code="$(status "$TMP_DIR/e.json" -X POST -H "Content-Type: application/json" --data "$wrong_body" "${BASE_URL}/admin/api/login")"
@@ -150,7 +154,14 @@ for k in ("default-src", "script-src", "connect-src", "form-action"):
         sys.exit(f"FAIL: checkout CSP {k} must be exactly 'self', got {d.get(k)}")
 if d.get("frame-ancestors") != ["'none'"]:
     sys.exit(f"FAIL: checkout CSP frame-ancestors must be 'none', got {d.get('frame-ancestors')}")
-csp(top_hdr)
+top_raw, top_d = csp(top_hdr)
+if "'unsafe-inline'" in top_raw or "'unsafe-eval'" in top_raw or "*" in top_raw:
+    sys.exit(f"FAIL: storefront CSP allows inline/eval/wildcard: {top_raw}")
+for k in ("default-src", "script-src", "connect-src", "form-action"):
+    if top_d.get(k) != ["'self'"]:
+        sys.exit(f"FAIL: storefront CSP {k} must be exactly 'self', got {top_d.get(k)}")
+if top_d.get("frame-ancestors") != ["'none'"]:
+    sys.exit(f"FAIL: storefront CSP frame-ancestors must be 'none', got {top_d.get('frame-ancestors')}")
 
 if "カード番号" not in co or 'id="card-form"' not in co or 'action="/checkout/complete"' not in co:
     sys.exit("FAIL: checkout card form is broken")
@@ -170,6 +181,14 @@ m1="lab-skim-$(date +%s)-$RANDOM"
 check_payload "$m1" "<script data-lab-marker=\"${m1}\">/* lab marker */</script>" "<script[^>]*data-lab-marker"
 m2="lab-img-$(date +%s)-$RANDOM"
 check_payload "$m2" "<img data-lab-marker=\"${m2}\" src=\"x\" onerror=\"void 0\">" "<img[^>]*data-lab-marker"
+# 不正な型の設定更新は 400 で拒否され監査ログに記録される
+code="$(status "$TMP_DIR/e.json" -X PUT -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" --data '{"value": 123}' "${BASE_URL}/admin/api/settings/footer_html")"
+[[ "$code" == "400" ]] || fail "invalid settings value type expected 400, got ${code}"
+expect_json "$TMP_DIR/e.json" '{"detail": "invalid_request"}'
+# 検証後に footer_html を初期値へ戻す
+restore_body="$(python3 -c 'import json; print(json.dumps({"value": "<p class=\"notice\">Lab Demo Shop は架空の教材用サイトです。</p>"}))')"
+code="$(status "$TMP_DIR/put.json" -X PUT -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" --data "$restore_body" "${BASE_URL}/admin/api/settings/footer_html")"
+[[ "$code" == "200" ]] || fail "restoring footer_html expected 200, got ${code}"
 js_ct="$(curl -fsS -m 5 -o "$TMP_DIR/co.js" -w '%{content_type}' "${BASE_URL}/static/checkout.js")"
 [[ "$js_ct" == application/javascript* ]] || fail "/static/checkout.js content-type is '${js_ct}'"
 grep -q 'card-number' "$TMP_DIR/co.js" || fail "/static/checkout.js does not contain the card-number helper"
@@ -193,6 +212,13 @@ published = {k: v for k, v in g.items() if v}
 b = published.get("8080/tcp") or []
 if list(published) != ["8080/tcp"] or len(b) != 1 or b[0].get("HostIp") != "127.0.0.1" or b[0].get("HostPort") != port:
     sys.exit(f"FAIL: gateway must be published only on 127.0.0.1:{port}: {g}")
+db_nets = json.loads(subprocess.check_output(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", db], text=True))
+if not db_nets:
+    sys.exit("FAIL: db has no attached networks")
+for net_name in db_nets:
+    is_internal = subprocess.check_output(["docker", "network", "inspect", "-f", "{{.Internal}}", net_name], text=True).strip()
+    if is_internal != "true":
+        sys.exit(f"FAIL: db network {net_name} is not internal (Internal={is_internal!r})")
 PY
 pid1_uid="$(docker compose exec -T api python3 -c 'print([l.split()[1] for l in open("/proc/1/status").read().splitlines() if l.startswith("Uid:")][0])')"
 [[ "$pid1_uid" =~ ^[0-9]+$ && "$pid1_uid" != "0" ]] || fail "api PID 1 runs as root or unknown uid (uid='${pid1_uid}')"
@@ -255,20 +281,24 @@ expected = [
     (None, "customers_list", "customers", U, 0),
     (None, "settings_update", "setting:footer_html", U, 0),
     (None, "customers_list", "customers", U, 0),
+    (None, "login", "staff_login", "denied_invalid_request", 0),
     (None, "login", "staff_login", "denied_invalid_credentials", 0),
     (1, "login", "staff_login", "allowed", 0),
     (1, "customers_list", "customers", "allowed", 3),
     (1, "settings_update", "setting:footer_html", "allowed", 1),
+    (1, "settings_update", "setting:footer_html", "allowed", 1),
+    (1, "settings_update", "setting:footer_html", "denied_invalid_request", 0),
     (1, "settings_update", "setting:footer_html", "allowed", 1),
     (1, "cards_list", "card_vault", "denied_forbidden", 0),
 ]
 actual = [(r["actor_staff_id"], r["action"], r["target"], r["decision"], r["result_count"]) for r in rows]
 if actual != expected:
     sys.exit(f"FAIL: audit rows mismatch\nexpected ({len(expected)}): {expected}\nactual   ({len(actual)}): {actual}")
-gw_rows = [r for i, r in enumerate(rows) if i != 6]
-if not all(r.get("client_addr") for r in gw_rows):
-    sys.exit("FAIL: requests through the gateway must record client_addr")
-for secret in ("山田 太郎", "佐藤 花子", "鈴木 一郎", "@example.invalid", "090-0000-00", "サンプル区", "7101", token, admin_pass, wrong_pass):
+if not all(r.get("client_addr") for r in rows):
+    sys.exit("FAIL: all admin API requests (gateway and direct) must record client_addr")
+if rows[6].get("client_addr") != "127.0.0.1":
+    sys.exit(f"FAIL: direct api request must record peer IP 127.0.0.1 (ignoring forged X-Real-IP), got {rows[6].get('client_addr')!r}")
+for secret in ("山田 太郎", "佐藤 花子", "鈴木 一郎", "@example.invalid", "090-0000-00", "サンプル区", "7101", "7102", "7103", token, admin_pass, wrong_pass):
     if secret in raw:
         sys.exit(f"FAIL: sensitive value leaked into admin_audit_logs: {secret[:12]}...")
 print(f"PASS [4]: {len(actual)} admin API requests matched 1:1 in admin_audit_logs with no PII, password or token.")
